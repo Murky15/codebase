@@ -6,29 +6,50 @@ import "vendor:sdl3"
 import "vendor:directx/dxc"
 import win32 "core:sys/windows"
 
-release :: proc(objs: ..^dxc.IUnknown) {
-  #reverse for obj in objs {
-    if obj != nil do obj->Release();
-  }
+Dxc_Lib :: struct {
+  lib: win32.HMODULE,
+  create_instance: dxc.pCreateInstanceProc,
 }
 
-create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, entry: string, stage: sdl3.GPUShaderStage) -> ^sdl3.GPUShader {
-  utils: ^dxc.IUtils;
-  compiler: ^dxc.ICompiler3;
+load_dxc :: proc() -> (d: Dxc_Lib, ok := true) {
+  d.lib = win32.LoadLibraryW("dxcompiler.dll");
+  d.create_instance = cast(dxc.pCreateInstanceProc) win32.GetProcAddress(d.lib, dxc.CreateInstance_ProcName);
+  if d.create_instance == nil {
+    fmt.println("Unable to load dxcompiler.dll.");
+    ok = false;
+  }
+
+  return;
+}
+
+create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, entry: string, stage: sdl3.GPUShaderStage) -> (result: ^sdl3.GPUShader, ok: bool) {
+  release :: proc(objs: ..^dxc.IUnknown) {
+    #reverse for obj in objs {
+      if obj != nil do obj->Release();
+    }
+  }
+
+  @(static) d: Dxc_Lib;
+  if d.lib == nil {
+    d = load_dxc() or_return;
+  }
+
+  utils:           ^dxc.IUtils;
+  compiler:        ^dxc.ICompiler3;
   include_handler: ^dxc.IIncludeHandler;
-  args: ^dxc.ICompilerArgs;
-  file: ^dxc.IBlobEncoding;
-  results: ^dxc.IResult;
-  messages: ^dxc.IBlobUtf8;
-  output: ^dxc.IBlob;
-  name: ^dxc.IBlobUtf16;
+  args:            ^dxc.ICompilerArgs;
+  file:            ^dxc.IBlobEncoding;
+  results:         ^dxc.IResult;
+  messages:        ^dxc.IBlobUtf8;
+  output:          ^dxc.IBlob;
+  name:            ^dxc.IBlobUtf16;
   defer release(
     utils, compiler, include_handler, args, file, results, messages,
     output, name
   );
 
-  dxc.CreateInstance(dxc.Utils_CLSID, dxc.IUtils_UUID, &utils);
-  dxc.CreateInstance(dxc.Compiler_CLSID, dxc.ICompiler3_UUID, &compiler);
+  d.create_instance(dxc.Utils_CLSID, dxc.IUtils_UUID, &utils);
+  d.create_instance(dxc.Compiler_CLSID, dxc.ICompiler3_UUID, &compiler);
   utils->CreateDefaultIncludeHandler(&include_handler);
 
   source_name := win32.utf8_to_wstring(source_path);
@@ -59,7 +80,7 @@ create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, ent
   status: dxc.HRESULT;
   results->GetStatus(&status);
   if win32.FAILED(status) {
-    return nil;
+    return result, ok;
   } else {
     fmt.printfln("Shader compilation successful for %s in %s.", entry, source_path);
   }
@@ -71,6 +92,8 @@ create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, ent
   info.entrypoint = strings.clone_to_cstring(entry, context.temp_allocator);
   info.format = {.DXIL};
   info.stage = stage;
+  result = sdl3.CreateGPUShader(gpu, info);
+  ok = result != nil;
 
-  return sdl3.CreateGPUShader(gpu, info);
+  return result, ok;
 }

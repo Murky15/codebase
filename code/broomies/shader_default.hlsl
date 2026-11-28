@@ -1,9 +1,23 @@
-float4
-vs_main (float3 pos : TEXCOORD0) : SV_Position {
-  return float4(pos, 1.0);
+struct VS_In {
+  float3 pos : TEXCOORD0;
+  float4 col : TEXCOORD1;
+};
+
+typedef struct {
+  float4 pos : SV_Position;
+  float4 col : COLOR;
+} PS_In, VS_Out;
+
+VS_Out
+vs_main (VS_In input) {
+  PS_In result;
+  result.pos = float4(input.pos, 1.0);
+  result.col = input.col;
+
+  return result;
 }
 
 float4
-ps_main (float4 pos : SV_Position) : SV_Target {
-  return float4(0, 0, 255.f, 1);
+ps_main (PS_In input) : SV_Target {
+  return input.col;
 }
