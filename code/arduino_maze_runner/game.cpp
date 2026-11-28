@@ -3,7 +3,7 @@
   - [X] Fixed point
   - [X] Trig meta tables
   - [X] Collision
-  - [ ] Font rendering
+  - [X] Font rendering
 */
 
 #define BASE_IMPLEMENTATION

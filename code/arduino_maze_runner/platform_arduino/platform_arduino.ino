@@ -131,10 +131,8 @@ loop () {
   s16 dt = current_time - last_time;
   last_time = current_time;
 
-  /*
   Serial.print("FPS: ");
   Serial.println(1000.f/dt);
-  */
 
   int joystick_value = analogRead(JOYSTICK);
   Game_Input input = {digitalRead(BUTTON_UP),

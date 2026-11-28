@@ -2,30 +2,15 @@
 
 [[workspace]]
 code
-T:\Jai
+# T:/Jai
+T:/odin/base
+T:/odin/core
+T:/odin/vendor
 
 [ignore]
 .svn
 .git
-
-# [Build Bean Game]
-# error_regex: ^(?P<file>.*):(?P<line>\d+),(?P<col>\d+): (?P<type>Error|Warning|Info|...):* (?P<msg>.*)|^(?P<msg1>.*error LNK.*)
-# build_command: jai %BUILD_WORKING_DIR%/code/bean_game/first.jai
-# key_binding: F1
-# [Run Bean Game]
-# run_command: %RUN_WORKING_DIR%/BeanGame
-# key_binding: F2
-# [Build Bean Game WASM]
-# error_regex: ^(?P<file>.*):(?P<line>\d+),(?P<col>\d+): (?P<type>Error|Warning|Info|...):* (?P<msg>.*)|^(?P<msg1>.*error LNK.*)
-# build_command: jai %BUILD_WORKING_DIR%/code/bean_game/first.jai - wasm
-# key_binding: F3
-# [Build Website]
-# error_regex: ^(?P<file>.*):(?P<line>\d+),(?P<col>\d+): (?P<type>Error|Warning|Info|...):* (?P<msg>.*)|^(?P<msg1>.*error LNK.*)
-# build_command: jai %BUILD_WORKING_DIR%/code/bean_game/first.jai - website
-# key_binding: F4
-# [Run Website]
-# run_command: %RUN_WORKING_DIR%\index
-# key_binding: F5
+W:/code/archive/**
 
 [allow]
 # Files and directories matching the wildcards in this section will be loaded, even if they are ignored in the previous section.
@@ -129,12 +114,12 @@ build_working_dir: ../
 run_working_dir: ../build
 auto_jump_to_error: true
 
-[Build BTHG]
-error_regex: ^(?P<file>.*)\((?P<line>\d+),?(?P<col>\d+)?\)[ ]?: (?P<type>fatal error|error|warning) (?P<msg>.*)$
-build_command: %PROJECT_CONFIG_DIR%/code/BTHG/build.bat
+[Build Broomies]
+error_regex: ^(?P<file>.*)\((?P<line>\d+):(?P<col>\d+)\) (?P<type>Error|Syntax Error): (?P<msg>.*)$
+build_command: odin build %PROJECT_CONFIG_DIR%/code/broomies/ -debug -out:%RUN_WORKING_DIR%/Broomies.exe
 key_binding: F1
-[Run BTHG]
-run_command: %RUN_WORKING_DIR%/BTHG
+[Run Broomies]
+run_command: %RUN_WORKING_DIR%/Broomies
 key_binding: F2
 
 [Build Maze Runner]
