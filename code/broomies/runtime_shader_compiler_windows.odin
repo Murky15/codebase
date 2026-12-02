@@ -22,7 +22,7 @@ load_dxc :: proc() -> (d: Dxc_Lib, ok := true) {
   return;
 }
 
-create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, entry: string, stage: sdl3.GPUShaderStage) -> (result: ^sdl3.GPUShader, ok: bool) {
+create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, entry: string, stage: sdl3.GPUShaderStage, num_uniform_buffers: u32, extra_args: ..cstring16) -> (result: ^sdl3.GPUShader, ok: bool) {
   release :: proc(objs: ..^dxc.IUnknown) {
     #reverse for obj in objs {
       if obj != nil do obj->Release();
@@ -54,11 +54,12 @@ create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, ent
 
   source_name := win32.utf8_to_wstring(source_path);
   utils->LoadFile(source_name, nil, &file);
+
   utils->BuildArguments(
     source_name,
     win32.utf8_to_wstring(entry),
     stage == .VERTEX ? "vs_6_0" : "ps_6_0",
-    nil, 0,
+    raw_data(extra_args), u32(len(extra_args)),
     nil, 0,
     &args
   );
@@ -92,6 +93,7 @@ create_shader_from_source :: proc(gpu: ^sdl3.GPUDevice, source_path: string, ent
   info.entrypoint = strings.clone_to_cstring(entry, context.temp_allocator);
   info.format = {.DXIL};
   info.stage = stage;
+  info.num_uniform_buffers = num_uniform_buffers;
   result = sdl3.CreateGPUShader(gpu, info);
   ok = result != nil;
 
