@@ -147,12 +147,13 @@ platform_init :: proc() -> (platform: SDL3_Platform_State, ok: bool) {
 }
 
 @(deferred_out=end_render_block)
-render_block :: proc(platform: SDL3_Platform_State, clear_color: sdl3.FColor) -> (render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^sdl3.GPURenderPass, ok: bool) {
+render_block :: proc(platform: SDL3_Platform_State, clear_color: sdl3.FColor) -> (render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^sdl3.GPURenderPass) {
   render_commands = sdl3.AcquireGPUCommandBuffer(platform.gpu);
 
   swapchain_texture: ^sdl3.GPUTexture;
   back_buffer_width, back_buffer_height: u32;
-  sdl3.WaitAndAcquireGPUSwapchainTexture(render_commands, platform.window, &swapchain_texture, &back_buffer_width, &back_buffer_height) or_return;
+  swapchain_acquisition := sdl3.WaitAndAcquireGPUSwapchainTexture(render_commands, platform.window, &swapchain_texture, &back_buffer_width, &back_buffer_height);
+  assert(swapchain_acquisition);
   back_buffer: sdl3.GPUColorTargetInfo;
   back_buffer.texture = swapchain_texture;
   back_buffer.clear_color = clear_color;
@@ -161,11 +162,10 @@ render_block :: proc(platform: SDL3_Platform_State, clear_color: sdl3.FColor) ->
 
   render_pass = sdl3.BeginGPURenderPass(render_commands, &back_buffer, 1, nil);
 
-  return render_commands, render_pass, true;
+  return render_commands, render_pass;
 }
 
-end_render_block :: proc(render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^sdl3.GPURenderPass, ok: bool) {
-  if !ok do return;
+end_render_block :: proc(render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^sdl3.GPURenderPass) {
   sdl3.EndGPURenderPass(render_pass);
   render_command_submit_result := sdl3.SubmitGPUCommandBuffer(render_commands);
   assert(render_command_submit_result);
@@ -186,8 +186,7 @@ main :: proc() {
       }
     }
 
-    render_commands, render_pass, swapchain_acquisition := render_block(platform, {1,1,1,1});
-    assert(swapchain_acquisition);
+    render_commands, render_pass := render_block(platform, {1,1,1,1});
 
     sdl3.PushGPUVertexUniformData(render_commands, 0, &view_proj, size_of(Mat4));
     sdl3.BindGPUGraphicsPipeline(render_pass, platform.pipeline);
