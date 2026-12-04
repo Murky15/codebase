@@ -71,7 +71,7 @@ global s16 resolution_width, resolution_height;
 StaticAssert(MAP_WIDTH == MAP_HEIGHT, check_map_dimensions);
 
 #define MAZE_START {1.5_fx16, fix16::from_int(MAP_HEIGHT)-1.5_fx16}
-#define MAZE_END   {fix16::from_int(MAP_WIDTH)-0.5_fx16, 1.5_fx16}
+#define MAZE_END   v2fx16(fix16::from_int(MAP_WIDTH)-1.0_fx16, 1.0_fx16)
 
 // TODO: Condense
 global const PROGMEM u8 test_map[MAP_WIDTH * MAP_HEIGHT] = {
@@ -283,7 +283,7 @@ game_tick_play (Game_Input input, fix16 dt) {
   }
 
   // NOTE: Check win condition
-  if (v2fx16_dist(MAZE_END, gs.player.pos) <= PLAYER_RADIUS) {
+  if (map_pos.x == MAZE_END.x && map_pos.y == MAZE_END.y) {
     gs.state = GAME_STATE_WIN;
     gs.win_reset_timer = 0.0_fx16;
   }

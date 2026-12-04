@@ -1,8 +1,11 @@
 package main
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:time"
+import vmem "core:mem/virtual"
 import "vendor:sdl3"
 
 Vec2 :: [2]f32;
@@ -15,41 +18,40 @@ Vertex :: struct {
   color: Vec4,
 }
 
+Instance_Data :: struct {
+  world: Mat4,
+}
+
 SDL3_Platform_State :: struct {
+  arena: vmem.Arena,
+  arena_allocator: runtime.Allocator,
+
   window:   ^sdl3.Window,
   gpu:      ^sdl3.GPUDevice,
   pipeline: ^sdl3.GPUGraphicsPipeline,
 
   vertex_buffer:      ^sdl3.GPUBuffer,
   index_buffer:       ^sdl3.GPUBuffer,
+  instance_buffer:    ^sdl3.GPUBuffer,
   vertex_input_state:  sdl3.GPUVertexInputState,
+
+  depth_stencil_texture: ^sdl3.GPUTexture,
+}
+
+CAM_MOVE_SPEED :: 5.0;
+Camera :: struct {
+  pos: Vec3,
+  dir: Vec3,
 }
 
 WINDOW_SCALE  :: 3;
 WINDOW_WIDTH  :: 640 * WINDOW_SCALE;
 WINDOW_HEIGHT :: 360 * WINDOW_SCALE;
 
-create_and_upload_buffer :: proc(gpu: ^sdl3.GPUDevice, data: []$T, usage: sdl3.GPUBufferUsageFlags) -> (buffer: ^sdl3.GPUBuffer, ok: bool) {
-  if len(data) == 0 do return;
-  size := u32(len(data) * size_of(T));
-
-  transfer := sdl3.CreateGPUTransferBuffer(gpu, {usage = .UPLOAD, size = size});
-  mapped := cast([^]T) sdl3.MapGPUTransferBuffer(gpu, transfer, false);
-  copy(mapped[:len(data)], data);
-  sdl3.UnmapGPUTransferBuffer(gpu, transfer);
-
-  buffer = sdl3.CreateGPUBuffer(gpu, {usage = usage, size = size});
-  copy_commands := sdl3.AcquireGPUCommandBuffer(gpu);
-  copy_pass := sdl3.BeginGPUCopyPass(copy_commands);
-  sdl3.UploadToGPUBuffer(copy_pass, {transfer, 0}, {buffer, 0, size}, false);
-  sdl3.EndGPUCopyPass(copy_pass);
-  sdl3.SubmitGPUCommandBuffer(copy_commands) or_return;
-
-  return buffer, true;
-}
+MAX_INSTANCES :: 1024;
 
 @(rodata)
-vertex_buffer_data := [?]Vertex{
+vertex_buffer_data := [4]Vertex{
   {{0.0,  0.0, 0.0},
    {1.0,  0.0, 0.0, 1.0}},
 
@@ -63,13 +65,36 @@ vertex_buffer_data := [?]Vertex{
    {1.0,  0.0, 1.0, 1.0}}
 };
 @(rodata)
-index_buffer_data := [?]u32{0, 1, 2, 0, 2, 3};
+index_buffer_data := [6]u16{0, 1, 2, 0, 2, 3};
 
-upload_static_vertex_data :: proc(gpu: ^sdl3.GPUDevice) -> (vbuffer: ^sdl3.GPUBuffer, ibuffer: ^sdl3.GPUBuffer, vertex_input_state: sdl3.GPUVertexInputState, ok: bool) {
-  vbuffer = create_and_upload_buffer(gpu, vertex_buffer_data[:], {.VERTEX}) or_return;
-  ibuffer = create_and_upload_buffer(gpu, index_buffer_data[:], {.INDEX}) or_return;
+move_forward, move_left, move_back, move_right, move_up, move_down: bool;
 
-  vb_desc := new(sdl3.GPUVertexBufferDescription);
+upload_to_buffer :: proc(gpu: ^sdl3.GPUDevice, data: []$T, buffer: ^sdl3.GPUBuffer) -> bool {
+  if len(data) == 0 do return false;
+  size := u32(len(data) * size_of(T));
+
+  transfer := sdl3.CreateGPUTransferBuffer(gpu, {usage = .UPLOAD, size = size});
+  mapped := cast([^]T) sdl3.MapGPUTransferBuffer(gpu, transfer, false);
+  copy(mapped[:len(data)], data);
+  sdl3.UnmapGPUTransferBuffer(gpu, transfer);
+
+  copy_commands := sdl3.AcquireGPUCommandBuffer(gpu);
+  copy_pass := sdl3.BeginGPUCopyPass(copy_commands);
+  sdl3.UploadToGPUBuffer(copy_pass, {transfer, 0}, {buffer, 0, size}, false);
+  sdl3.EndGPUCopyPass(copy_pass);
+  sdl3.SubmitGPUCommandBuffer(copy_commands) or_return;
+  sdl3.ReleaseGPUTransferBuffer(gpu, transfer);
+
+  return true;
+}
+
+upload_static_vertex_data :: proc(gpu: ^sdl3.GPUDevice) -> (vertex_buffer: ^sdl3.GPUBuffer, index_buffer: ^sdl3.GPUBuffer, vertex_input_state: sdl3.GPUVertexInputState, ok: bool) {
+  vertex_buffer = sdl3.CreateGPUBuffer(gpu, {usage = {.VERTEX}, size = size_of(vertex_buffer_data)});
+  index_buffer  = sdl3.CreateGPUBuffer(gpu, {usage = {.INDEX}, size = size_of(index_buffer_data)});
+  upload_to_buffer(gpu, vertex_buffer_data[:], vertex_buffer) or_return;
+  upload_to_buffer(gpu, index_buffer_data[:], index_buffer) or_return;
+
+  vb_desc: sdl3.GPUVertexBufferDescription;
   vb_desc.slot = 0;
   vb_desc.pitch = size_of(Vertex);
   vb_desc.input_rate = .VERTEX;
@@ -86,36 +111,58 @@ upload_static_vertex_data :: proc(gpu: ^sdl3.GPUDevice) -> (vbuffer: ^sdl3.GPUBu
   va_color.format = .FLOAT4;
   va_color.offset = size_of(Vec3);
 
-  vertex_attributes := make([]sdl3.GPUVertexAttribute, 2);
-  vertex_attributes[0] = va_pos;
-  vertex_attributes[1] = va_color;
-  vertex_input_state = sdl3.GPUVertexInputState{vb_desc, 1, raw_data(vertex_attributes), 2};
+  ib_desc: sdl3.GPUVertexBufferDescription;
+  ib_desc.slot = 1;
+  ib_desc.pitch = size_of(Instance_Data);
+  ib_desc.input_rate = .INSTANCE;
 
-  return vbuffer, ibuffer, vertex_input_state, true;
+  ia_world: [4]sdl3.GPUVertexAttribute;
+  #unroll for i in 0..<len(ia_world) {
+    ia_world[i].location = 2 + u32(i);
+    ia_world[i].buffer_slot = 1;
+    ia_world[i].format = .FLOAT4;
+    ia_world[i].offset = u32(i * size_of(Vec4));
+  }
+
+  buffer_descriptions := make([]sdl3.GPUVertexBufferDescription, 2);
+  buffer_descriptions[0] = vb_desc;
+  buffer_descriptions[1] = ib_desc;
+  vertex_attributes := make([dynamic]sdl3.GPUVertexAttribute, 0, 6);
+  append(&vertex_attributes, va_pos, va_color);
+  append(&vertex_attributes, **ia_world);
+  vertex_input_state = sdl3.GPUVertexInputState{raw_data(buffer_descriptions), u32(len(buffer_descriptions)), raw_data(vertex_attributes), u32(len(vertex_attributes))};
+
+  return vertex_buffer, index_buffer, vertex_input_state, true;
 }
 
 create_graphics_pipeline :: proc(gpu: ^sdl3.GPUDevice, window: ^sdl3.Window, vertex_shader: ^sdl3.GPUShader, fragment_shader: ^sdl3.GPUShader, vertex_input_state: sdl3.GPUVertexInputState) -> (pipeline: ^sdl3.GPUGraphicsPipeline, ok: bool) {
-  r_state: sdl3.GPURasterizerState;
-  r_state.fill_mode = .FILL;
-  r_state.cull_mode = .BACK;
-  r_state.front_face = .CLOCKWISE;
-  r_state.enable_depth_clip = true;
+  raster: sdl3.GPURasterizerState;
+  raster.fill_mode = .FILL;
+  raster.cull_mode = .BACK;
+  raster.front_face = .CLOCKWISE;
+  raster.enable_depth_clip = true;
 
-  color_target: sdl3.GPUColorTargetDescription;
-  color_target.format = sdl3.GetGPUSwapchainTextureFormat(gpu, window);
+  depth_stencil: sdl3.GPUDepthStencilState;
+  depth_stencil.compare_op = .LESS;
+  depth_stencil.enable_depth_test = true;
+  depth_stencil.enable_depth_write = true;
 
   pipeline_info: sdl3.GPUGraphicsPipelineCreateInfo;
   pipeline_info.vertex_shader = vertex_shader;
   pipeline_info.fragment_shader = fragment_shader;
   pipeline_info.vertex_input_state = vertex_input_state;
   pipeline_info.primitive_type = .TRIANGLELIST;
-  pipeline_info.rasterizer_state = r_state;
+  pipeline_info.rasterizer_state = raster;
+  pipeline_info.depth_stencil_state = depth_stencil;
   /* TODO
   pipeline_info.multisample_state = ;
-  pipeline_info.depth_stencil_state = ;
   */
+  color_target: sdl3.GPUColorTargetDescription;
+  color_target.format = sdl3.GetGPUSwapchainTextureFormat(gpu, window);
   pipeline_info.target_info.color_target_descriptions = &color_target;
   pipeline_info.target_info.num_color_targets = 1;
+  pipeline_info.target_info.depth_stencil_format = .D32_FLOAT;
+  pipeline_info.target_info.has_depth_stencil_target = true;
 
   pipeline = sdl3.CreateGPUGraphicsPipeline(gpu, pipeline_info);
   ok = pipeline != nil;
@@ -124,7 +171,14 @@ create_graphics_pipeline :: proc(gpu: ^sdl3.GPUDevice, window: ^sdl3.Window, ver
 }
 
 @(require_results)
-platform_init :: proc() -> (platform: SDL3_Platform_State, ok: bool) {
+platform_init :: proc() -> (platform: ^SDL3_Platform_State, ok: bool) {
+  arena_err: runtime.Allocator_Error;
+  platform, arena_err = vmem.arena_growing_bootstrap_new(SDL3_Platform_State, "arena");
+  if (arena_err != nil) do return;
+  platform.arena_allocator = vmem.arena_allocator(&platform.arena);
+
+  context.allocator = platform.arena_allocator;
+
   sdl3.Init({.VIDEO, .AUDIO}) or_return;
   platform.window = sdl3.CreateWindow("Broomies", WINDOW_WIDTH, WINDOW_HEIGHT, {.RESIZABLE});
   platform.gpu = sdl3.CreateGPUDevice({.DXIL, .SPIRV}, true, nil);
@@ -143,24 +197,43 @@ platform_init :: proc() -> (platform: SDL3_Platform_State, ok: bool) {
 
   platform.pipeline = create_graphics_pipeline(platform.gpu, platform.window, vertex_shader, fragment_shader, vertex_input_state) or_return;
 
+  depth_stencil_texture_info: sdl3.GPUTextureCreateInfo;
+  depth_stencil_texture_info.type = .D2;
+  depth_stencil_texture_info.format = .D32_FLOAT;
+  depth_stencil_texture_info.usage = {.DEPTH_STENCIL_TARGET};
+  depth_stencil_texture_info.width = WINDOW_WIDTH;
+  depth_stencil_texture_info.height = WINDOW_HEIGHT;
+  depth_stencil_texture_info.layer_count_or_depth = 1;
+  depth_stencil_texture_info.num_levels = 1;
+  depth_stencil_texture_info.sample_count = ._1;
+  platform.depth_stencil_texture = sdl3.CreateGPUTexture(platform.gpu, depth_stencil_texture_info);
+  if platform.depth_stencil_texture == nil do return;
+
   return platform, true;
 }
 
 @(deferred_out=end_render_block)
-render_block :: proc(platform: SDL3_Platform_State, clear_color: sdl3.FColor) -> (render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^sdl3.GPURenderPass) {
+render_block :: proc(platform: ^SDL3_Platform_State, clear_color: sdl3.FColor) -> (render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^sdl3.GPURenderPass) {
   render_commands = sdl3.AcquireGPUCommandBuffer(platform.gpu);
 
   swapchain_texture: ^sdl3.GPUTexture;
   back_buffer_width, back_buffer_height: u32;
   swapchain_acquisition := sdl3.WaitAndAcquireGPUSwapchainTexture(render_commands, platform.window, &swapchain_texture, &back_buffer_width, &back_buffer_height);
   assert(swapchain_acquisition);
+
   back_buffer: sdl3.GPUColorTargetInfo;
   back_buffer.texture = swapchain_texture;
   back_buffer.clear_color = clear_color;
   back_buffer.load_op = .CLEAR;
   back_buffer.store_op = .STORE;
 
-  render_pass = sdl3.BeginGPURenderPass(render_commands, &back_buffer, 1, nil);
+  depth_stencil_target: sdl3.GPUDepthStencilTargetInfo;
+  depth_stencil_target.texture = platform.depth_stencil_texture;
+  depth_stencil_target.clear_depth = 1.0;
+  depth_stencil_target.load_op  = .CLEAR;
+  depth_stencil_target.store_op = .DONT_CARE;
+
+  render_pass = sdl3.BeginGPURenderPass(render_commands, &back_buffer, 1, &depth_stencil_target);
 
   return render_commands, render_pass;
 }
@@ -172,27 +245,90 @@ end_render_block :: proc(render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^
 }
 
 main :: proc() {
-  platform, init_result := platform_init();
-  fmt.assertf(init_result, "Unable to initialize SDL3: %s", sdl3.GetError());
+  platform, platform_init_result := platform_init();
+  ensure(platform_init_result);
 
-  scale := linalg.matrix4_scale_f32({200, 200, 0});
-  translate := linalg.matrix4_translate_f32({WINDOW_WIDTH / 2 - 100, WINDOW_HEIGHT / 2 - 100, 0});
-  view_proj := linalg.matrix_ortho3d_f32(0, WINDOW_WIDTH, 0, WINDOW_HEIGHT, -1, 1) * translate * scale;
+  instances := make([dynamic]Instance_Data, 0, MAX_INSTANCES, platform.arena_allocator);
+  platform.instance_buffer = sdl3.CreateGPUBuffer(platform.gpu, {usage = {.VERTEX}, size = size_of(Instance_Data) * MAX_INSTANCES});
 
+  cam: Camera;
+  cam.pos.y = 10;
+  cam.dir = {0, 0, -10};
+
+  proj := linalg.matrix4_perspective_f32(math.PI/4.0, f32(WINDOW_WIDTH) / WINDOW_HEIGHT, 0.1, 100);
+
+  test_time_counter: f32;
+  last := time.tick_now();
   main_loop: for {
+    free_all(context.temp_allocator);
+
+    clear(&instances);
+
     for e: sdl3.Event; sdl3.PollEvent(&e); {
       #partial switch e.type {
         case .QUIT: break main_loop;
+        case .KEY_DOWN, .KEY_UP:
+          key := cast(^sdl3.KeyboardEvent) &e;
+
+          #partial switch key.scancode {
+            case .W: move_forward = key.down;
+            case .A: move_left    = key.down;
+            case .S: move_back    = key.down;
+            case .D: move_right   = key.down;
+            case .SPACE:  move_up   = key.down;
+            case .LSHIFT: move_down = key.down
+          }
       }
     }
+
+    now := time.tick_now();
+    elapsed := time.tick_diff(last, now);
+    dt := f32(time.duration_seconds(elapsed));
+    last = now;
+
+    test_time_counter += dt;
+
+    scale := linalg.matrix4_scale_f32({1, 1, 0});
+    rotate := linalg.matrix4_rotate_f32(-math.PI/2.0, {1, 0, 0});
+    TEST_MAP_DIM :: 10;
+    for y in 0..<TEST_MAP_DIM {
+      for x in 0..<TEST_MAP_DIM {
+        test_pos := Vec3{f32(x), 0.2 * math.sin_f32(10 * test_time_counter + f32(x + y)), -f32(y)};
+        translate := linalg.matrix4_translate_f32(test_pos);
+        append(&instances, {world = linalg.transpose(translate * rotate * scale)});
+      }
+    }
+    #no_bounds_check full_instance_view := instances[:cap(instances)];
+    upload_to_buffer(platform.gpu, full_instance_view, platform.instance_buffer);
+
+    dir: Vec3;
+    if move_forward do dir.z -= 1;
+    if move_left    do dir.x -= 1;
+    if move_back    do dir.z += 1;
+    if move_right   do dir.x += 1;
+    if move_up      do dir.y += 1;
+    if move_down    do dir.y -= 1;
+    if linalg.length(dir) > 1 do dir = linalg.normalize(dir);
+
+    cam.pos += dir * CAM_MOVE_SPEED * dt;
+    cam.dir.y = -cam.pos.y;
+
+    target := cam.pos + cam.dir;
+    view := linalg.matrix4_look_at_f32(cam.pos, target, {0, 1, 0});
+    view_proj := proj * view;
+
 
     render_commands, render_pass := render_block(platform, {1,1,1,1});
 
     sdl3.PushGPUVertexUniformData(render_commands, 0, &view_proj, size_of(Mat4));
     sdl3.BindGPUGraphicsPipeline(render_pass, platform.pipeline);
     sdl3.SetGPUViewport(render_pass, sdl3.GPUViewport{0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, -1, 1});
-    sdl3.BindGPUVertexBuffers(render_pass, 0, &sdl3.GPUBufferBinding{platform.vertex_buffer, 0}, 1);
-    sdl3.BindGPUIndexBuffer(render_pass, {platform.index_buffer, 0}, ._32BIT);
-    sdl3.DrawGPUIndexedPrimitives(render_pass, len(index_buffer_data), 1, 0, 0, 0);
+    vb_bindings := []sdl3.GPUBufferBinding{
+      {platform.vertex_buffer, 0},
+      {platform.instance_buffer, 0},
+    };
+    sdl3.BindGPUVertexBuffers(render_pass, 0, raw_data(vb_bindings), u32(len(vb_bindings)));
+    sdl3.BindGPUIndexBuffer(render_pass, {platform.index_buffer, 0}, ._16BIT);
+    sdl3.DrawGPUIndexedPrimitives(render_pass, len(index_buffer_data), u32(len(instances)), 0, 0, 0);
   }
 }

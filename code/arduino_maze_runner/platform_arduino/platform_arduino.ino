@@ -1,5 +1,6 @@
-// NOTE: Upload command:
+// arduino-cli board list
 // arduino-cli upload -p COM# --fqbn arduino:avr:uno -i build\runner_arduino\platform_arduino.ino.hex
+// arduino-cli monitor -p COM#
 
 #include <SPI.h>
 #include <TimerOne.h>
@@ -19,8 +20,8 @@
 #define CS  10
 #define DIN 11
 #define BUTTON_UP    9
-#define BUTTON_DOWN  7
 #define BUTTON_LEFT  6
+#define BUTTON_DOWN  7
 #define BUTTON_RIGHT 8
 
 #define JOYSTICK A0
@@ -113,7 +114,7 @@ setup () {
 
   SPI.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE0));
   broadcast_to_matrix(0x09, 0x00); // NOTE: No decode
-  broadcast_to_matrix(0x0A, 0x01); // NOTE: Brightness (max: 0x0F)
+  broadcast_to_matrix(0x0A, 0x00); // NOTE: Brightness (max: 0x0F)
   broadcast_to_matrix(0x0B, 0x07); // NOTE: No digit limit
   broadcast_to_matrix(0x0C, 0x01); // NOTE: Normal shutdown behavior
   broadcast_to_matrix(0x0F, 0x00); // NOTE: Turn off display test mode
