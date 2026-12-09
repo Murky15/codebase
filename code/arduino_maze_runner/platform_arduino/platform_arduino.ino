@@ -26,7 +26,8 @@
 
 #define JOYSTICK A0
 #define JOYSTICK_RESOLUTION ((1 << 10)-1)
-#define JOYSTICK_SENSITIVITY 10
+#define JOYSTICK_SENSITIVITY_RIGHT 400
+#define JOYSTICK_SENSITIVITY_LEFT 480
 
 #define FRAMEBUFFER_SIZE (ROWS_PER_SEGMENT * NUM_SEGMENTS)
 global u16 framebuffers[2][FRAMEBUFFER_SIZE];
@@ -132,16 +133,18 @@ loop () {
   s16 dt = current_time - last_time;
   last_time = current_time;
 
-  Serial.print("FPS: ");
-  Serial.println(1000.f/dt);
+  //Serial.print("FPS: ");
+  //Serial.println(1000.f/dt);
 
   int joystick_value = analogRead(JOYSTICK);
+  Serial.println(joystick_value);
+
   Game_Input input = {digitalRead(BUTTON_UP),
                       digitalRead(BUTTON_DOWN),
                       digitalRead(BUTTON_LEFT),
                       digitalRead(BUTTON_RIGHT),
-                      joystick_value <= JOYSTICK_SENSITIVITY,
-                      joystick_value >= JOYSTICK_RESOLUTION - JOYSTICK_SENSITIVITY};
+                      joystick_value >= JOYSTICK_RESOLUTION - JOYSTICK_SENSITIVITY_RIGHT,
+                      joystick_value <= JOYSTICK_SENSITIVITY_LEFT};
   game_tick(input, fix16::from_raw(dt));
 
   r_clear();

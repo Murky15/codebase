@@ -23,7 +23,7 @@
 
 #define PLAYER_RADIUS 0.15625_fx16
 #define PLAYER_SPEED  2.5_fx16
-#define PLAYER_ROTATE_SPEED 65
+#define PLAYER_ROTATE_SPEED 40
 struct Player {
   Vec2_Fix16 pos;
   u16 view_angle;

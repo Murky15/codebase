@@ -4,26 +4,31 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:strconv"
+import "core:strings"
 import "core:time"
-import vmem "core:mem/virtual"
-import "vendor:sdl3"
+import "core:mem/virtual"
+import sdl3       "vendor:sdl3"
+import sdl3_image "vendor:sdl3/image"
 
-Vec2 :: [2]f32;
-Vec3 :: [3]f32;
-Vec4 :: [4]f32;
-Mat4 :: matrix[4, 4]f32;
+Vec2   :: [2]f32;
+Vec3   :: [3]f32;
+Vec4   :: [4]f32;
+AARect :: Vec4;
+Mat4   :: matrix[4, 4]f32;
 
 Vertex :: struct {
   pos: Vec3,
-  color: Vec4,
+  uv:  Vec2,
 }
 
 Instance_Data :: struct {
   world: Mat4,
+  coords: Vec4,
 }
 
 SDL3_Platform_State :: struct {
-  arena: vmem.Arena,
+  arena: virtual.Arena,
   arena_allocator: runtime.Allocator,
 
   window:   ^sdl3.Window,
@@ -36,6 +41,17 @@ SDL3_Platform_State :: struct {
   vertex_input_state:  sdl3.GPUVertexInputState,
 
   depth_stencil_texture: ^sdl3.GPUTexture,
+}
+
+Texture :: struct {
+  width, height: i32,
+  data:    ^sdl3.GPUTexture,
+  sampler: ^sdl3.GPUSampler,
+}
+
+MAX_ANIM_FRAMES :: 4;
+Sprite :: struct {
+  frames: [MAX_ANIM_FRAMES]AARect,
 }
 
 CAM_MOVE_SPEED :: 5.0;
@@ -53,21 +69,19 @@ MAX_INSTANCES :: 1024;
 @(rodata)
 vertex_buffer_data := [4]Vertex{
   {{0.0,  0.0, 0.0},
-   {1.0,  0.0, 0.0, 1.0}},
+   {0.0,  0.0}},
 
   {{0.0,  1.0, 0.0},
-   {0.0,  1.0, 0.0, 1.0}},
+   {0.0,  1.0}},
 
   {{1.0,  1.0, 0.0},
-   {0.0,  0.0, 1.0, 1.0}},
+   {1.0,  1.0}},
 
   {{1.0,  0.0, 0.0},
-   {1.0,  0.0, 1.0, 1.0}}
+   {1.0,  0.0}}
 };
 @(rodata)
 index_buffer_data := [6]u16{0, 1, 2, 0, 2, 3};
-
-move_forward, move_left, move_back, move_right, move_up, move_down: bool;
 
 upload_to_buffer :: proc(gpu: ^sdl3.GPUDevice, data: []$T, buffer: ^sdl3.GPUBuffer) -> bool {
   if len(data) == 0 do return false;
@@ -105,11 +119,11 @@ upload_static_vertex_data :: proc(gpu: ^sdl3.GPUDevice) -> (vertex_buffer: ^sdl3
   va_pos.format = .FLOAT3;
   va_pos.offset = 0;
 
-  va_color: sdl3.GPUVertexAttribute;
-  va_color.location = 1;
-  va_color.buffer_slot = 0;
-  va_color.format = .FLOAT4;
-  va_color.offset = size_of(Vec3);
+  va_uv: sdl3.GPUVertexAttribute;
+  va_uv.location = 1;
+  va_uv.buffer_slot = 0;
+  va_uv.format = .FLOAT2;
+  va_uv.offset = size_of(Vec3);
 
   ib_desc: sdl3.GPUVertexBufferDescription;
   ib_desc.slot = 1;
@@ -124,12 +138,18 @@ upload_static_vertex_data :: proc(gpu: ^sdl3.GPUDevice) -> (vertex_buffer: ^sdl3
     ia_world[i].offset = u32(i * size_of(Vec4));
   }
 
+  ia_coords: sdl3.GPUVertexAttribute;
+  ia_coords.location = 6;
+  ia_coords.buffer_slot = 1;
+  ia_coords.format = .FLOAT4;
+  ia_coords.offset = len(ia_world) * size_of(Vec4);
+
   buffer_descriptions := make([]sdl3.GPUVertexBufferDescription, 2);
   buffer_descriptions[0] = vb_desc;
   buffer_descriptions[1] = ib_desc;
   vertex_attributes := make([dynamic]sdl3.GPUVertexAttribute, 0, 6);
-  append(&vertex_attributes, va_pos, va_color);
-  append(&vertex_attributes, **ia_world);
+  append(&vertex_attributes, va_pos, va_uv);
+  append(&vertex_attributes, **ia_world, ia_coords);
   vertex_input_state = sdl3.GPUVertexInputState{raw_data(buffer_descriptions), u32(len(buffer_descriptions)), raw_data(vertex_attributes), u32(len(vertex_attributes))};
 
   return vertex_buffer, index_buffer, vertex_input_state, true;
@@ -173,9 +193,9 @@ create_graphics_pipeline :: proc(gpu: ^sdl3.GPUDevice, window: ^sdl3.Window, ver
 @(require_results)
 platform_init :: proc() -> (platform: ^SDL3_Platform_State, ok: bool) {
   arena_err: runtime.Allocator_Error;
-  platform, arena_err = vmem.arena_growing_bootstrap_new(SDL3_Platform_State, "arena");
+  platform, arena_err = virtual.arena_growing_bootstrap_new(SDL3_Platform_State, "arena");
   if (arena_err != nil) do return;
-  platform.arena_allocator = vmem.arena_allocator(&platform.arena);
+  platform.arena_allocator = virtual.arena_allocator(&platform.arena);
 
   context.allocator = platform.arena_allocator;
 
@@ -187,8 +207,8 @@ platform_init :: proc() -> (platform: ^SDL3_Platform_State, ok: bool) {
   //fmt.assertf(driver == "vulkan", "This GPU driver is not supported yet.");
   fmt.printfln("GPU device created with %s driver.", driver);
 
-  vertex_shader := create_shader_from_source(platform.gpu, "W:/code/broomies/shader_default.hlsl", "vs_main", .VERTEX, 1) or_return;
-  fragment_shader := create_shader_from_source(platform.gpu, "W:/code/broomies/shader_default.hlsl", "ps_main", .FRAGMENT, 0) or_return;
+  vertex_shader := create_shader_from_source(platform.gpu, #directory + "/shader_default.hlsl", "vs_main", .VERTEX, 1, 0) or_return;
+  fragment_shader := create_shader_from_source(platform.gpu, #directory + "/shader_default.hlsl", "ps_main", .FRAGMENT, 0, 1) or_return;
 
   vertex_buffer, index_buffer, vertex_input_state := upload_static_vertex_data(platform.gpu) or_return;
   platform.vertex_buffer = vertex_buffer;
@@ -244,9 +264,67 @@ end_render_block :: proc(render_commands: ^sdl3.GPUCommandBuffer, render_pass: ^
   assert(render_command_submit_result);
 }
 
+load_texture_atlas :: proc(gpu: ^sdl3.GPUDevice) -> (texture: Texture, atlas: map[string]Sprite, ok: bool) {
+  copy_commands := sdl3.AcquireGPUCommandBuffer(gpu);
+  copy_pass := sdl3.BeginGPUCopyPass(copy_commands);
+  texture.data = sdl3_image.LoadGPUTexture(
+    gpu,
+    copy_pass,
+    #directory + "../../assets/broomies/Tileset/0x72_DungeonTilesetII_v1.7.png",
+    &texture.width,
+    &texture.height
+  );
+  sdl3.EndGPUCopyPass(copy_pass);
+  sdl3.SubmitGPUCommandBuffer(copy_commands) or_return;
+  if texture.data == nil {
+    fmt.printfln("Unable to load texture atlas: %s", sdl3.GetError());
+    return;
+  }
+  sampler_info: sdl3.GPUSamplerCreateInfo;
+  texture.sampler = sdl3.CreateGPUSampler(gpu, sampler_info);
+  if texture.sampler == nil {
+    fmt.printfln("Unable to create texture sampler: %s", sdl3.GetError());
+    return;
+  }
+
+  file_size: uint;
+  atlas_desc_file := sdl3.LoadFile(#directory + "../../assets/broomies/Tileset/tile_list_v1.7", &file_size);
+  defer sdl3.free(atlas_desc_file);
+  if atlas_desc_file == nil {
+    fmt.printfln("Unable to load texture atlas description: %s", sdl3.GetError());
+    return;
+  }
+  atlas_desc := strings.string_from_ptr(cast(^u8) atlas_desc_file, int(file_size));
+  atlas_desc_lines := strings.split_lines(atlas_desc, context.temp_allocator);
+  reserve(&atlas, len(atlas_desc_lines));
+  for line in atlas_desc_lines {
+    info := strings.fields(line, context.temp_allocator);
+    name := strings.clone(info[0]);
+    index := 0;
+    if name[len(name)-3:len(name)-1] == "_f" {
+      index = strconv.parse_int(name[len(name)-1:]) or_return;
+      name = name[:len(name)-3];
+    }
+    coords_str := info[1:5];
+    coords: AARect;
+    for coord, i in coords_str {
+      coords[i] = strconv.parse_f32(coord) or_return;
+    }
+    sprite := atlas[name];
+    sprite.frames[index] = coords;
+    atlas[name] = sprite;
+  }
+  shrink(&atlas);
+
+  return texture, atlas, true;
+}
+
 main :: proc() {
   platform, platform_init_result := platform_init();
   ensure(platform_init_result);
+
+  texture, atlas, texture_load_result := load_texture_atlas(platform.gpu);
+  ensure(texture_load_result);
 
   instances := make([dynamic]Instance_Data, 0, MAX_INSTANCES, platform.arena_allocator);
   platform.instance_buffer = sdl3.CreateGPUBuffer(platform.gpu, {usage = {.VERTEX}, size = size_of(Instance_Data) * MAX_INSTANCES});
@@ -257,6 +335,7 @@ main :: proc() {
 
   proj := linalg.matrix4_perspective_f32(math.PI/4.0, f32(WINDOW_WIDTH) / WINDOW_HEIGHT, 0.1, 100);
 
+  move_forward, move_left, move_back, move_right, move_up, move_down: bool;
   test_time_counter: f32;
   last := time.tick_now();
   main_loop: for {
@@ -295,7 +374,10 @@ main :: proc() {
       for x in 0..<TEST_MAP_DIM {
         test_pos := Vec3{f32(x), 0.2 * math.sin_f32(10 * test_time_counter + f32(x + y)), -f32(y)};
         translate := linalg.matrix4_translate_f32(test_pos);
-        append(&instances, {world = linalg.transpose(translate * rotate * scale)});
+        append(&instances, {
+          world = linalg.transpose(translate * rotate * scale),
+          coords = atlas["floor_1"].frames[0],
+        });
       }
     }
     #no_bounds_check full_instance_view := instances[:cap(instances)];
@@ -322,13 +404,20 @@ main :: proc() {
 
     sdl3.PushGPUVertexUniformData(render_commands, 0, &view_proj, size_of(Mat4));
     sdl3.BindGPUGraphicsPipeline(render_pass, platform.pipeline);
-    sdl3.SetGPUViewport(render_pass, sdl3.GPUViewport{0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, -1, 1});
+    sdl3.SetGPUViewport(render_pass, {0, 0, WINDOW_WIDTH, WINDOW_HEIGHT, -1, 1});
+
     vb_bindings := []sdl3.GPUBufferBinding{
       {platform.vertex_buffer, 0},
       {platform.instance_buffer, 0},
     };
     sdl3.BindGPUVertexBuffers(render_pass, 0, raw_data(vb_bindings), u32(len(vb_bindings)));
     sdl3.BindGPUIndexBuffer(render_pass, {platform.index_buffer, 0}, ._16BIT);
+
+    ts_bindings := []sdl3.GPUTextureSamplerBinding{
+      {texture.data, texture.sampler},
+    }
+    sdl3.BindGPUFragmentSamplers(render_pass, 0, raw_data(ts_bindings), u32(len(ts_bindings)));
+
     sdl3.DrawGPUIndexedPrimitives(render_pass, len(index_buffer_data), u32(len(instances)), 0, 0, 0);
   }
 }
