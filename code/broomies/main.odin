@@ -60,6 +60,10 @@ Camera :: struct {
   dir: Vec3,
 }
 
+Entity :: struct {
+  pos: Vec3,
+}
+
 WINDOW_SCALE  :: 3;
 WINDOW_WIDTH  :: 640 * WINDOW_SCALE;
 WINDOW_HEIGHT :: 360 * WINDOW_SCALE;
@@ -69,16 +73,16 @@ MAX_INSTANCES :: 1024;
 @(rodata)
 vertex_buffer_data := [4]Vertex{
   {{0.0,  0.0, 0.0},
-   {0.0,  0.0}},
-
-  {{0.0,  1.0, 0.0},
    {0.0,  1.0}},
 
+  {{0.0,  1.0, 0.0},
+   {0.0,  0.0}},
+
   {{1.0,  1.0, 0.0},
-   {1.0,  1.0}},
+   {1.0,  0.0}},
 
   {{1.0,  0.0, 0.0},
-   {1.0,  0.0}}
+   {1.0,  1.0}}
 };
 @(rodata)
 index_buffer_data := [6]u16{0, 1, 2, 0, 2, 3};
@@ -156,33 +160,43 @@ upload_static_vertex_data :: proc(gpu: ^sdl3.GPUDevice) -> (vertex_buffer: ^sdl3
 }
 
 create_graphics_pipeline :: proc(gpu: ^sdl3.GPUDevice, window: ^sdl3.Window, vertex_shader: ^sdl3.GPUShader, fragment_shader: ^sdl3.GPUShader, vertex_input_state: sdl3.GPUVertexInputState) -> (pipeline: ^sdl3.GPUGraphicsPipeline, ok: bool) {
-  raster: sdl3.GPURasterizerState;
-  raster.fill_mode = .FILL;
-  raster.cull_mode = .BACK;
-  raster.front_face = .CLOCKWISE;
-  raster.enable_depth_clip = true;
-
-  depth_stencil: sdl3.GPUDepthStencilState;
-  depth_stencil.compare_op = .LESS;
-  depth_stencil.enable_depth_test = true;
-  depth_stencil.enable_depth_write = true;
-
   pipeline_info: sdl3.GPUGraphicsPipelineCreateInfo;
   pipeline_info.vertex_shader = vertex_shader;
   pipeline_info.fragment_shader = fragment_shader;
   pipeline_info.vertex_input_state = vertex_input_state;
   pipeline_info.primitive_type = .TRIANGLELIST;
-  pipeline_info.rasterizer_state = raster;
-  pipeline_info.depth_stencil_state = depth_stencil;
+  pipeline_info.rasterizer_state = {
+    fill_mode = .FILL,
+    cull_mode = .BACK,
+    front_face = .CLOCKWISE,
+    enable_depth_clip = true,
+  };
+  pipeline_info.depth_stencil_state = {
+    compare_op = .LESS,
+    enable_depth_test = true,
+    enable_depth_write = true,
+  };
   /* TODO
   pipeline_info.multisample_state = ;
   */
   color_target: sdl3.GPUColorTargetDescription;
   color_target.format = sdl3.GetGPUSwapchainTextureFormat(gpu, window);
-  pipeline_info.target_info.color_target_descriptions = &color_target;
-  pipeline_info.target_info.num_color_targets = 1;
-  pipeline_info.target_info.depth_stencil_format = .D32_FLOAT;
-  pipeline_info.target_info.has_depth_stencil_target = true;
+  color_target.blend_state = {
+    enable_blend = true,
+    src_color_blendfactor = .SRC_ALPHA,
+    dst_color_blendfactor = .ONE_MINUS_SRC_ALPHA,
+    color_blend_op = .ADD,
+    src_alpha_blendfactor = .SRC_ALPHA,
+    dst_alpha_blendfactor = .ONE_MINUS_SRC_ALPHA,
+    alpha_blend_op = .ADD,
+  };
+
+  pipeline_info.target_info = {
+    color_target_descriptions = &color_target,
+    num_color_targets = 1,
+    depth_stencil_format = .D32_FLOAT,
+    has_depth_stencil_target = true,
+  }
 
   pipeline = sdl3.CreateGPUGraphicsPipeline(gpu, pipeline_info);
   ok = pipeline != nil;
@@ -329,9 +343,11 @@ main :: proc() {
   instances := make([dynamic]Instance_Data, 0, MAX_INSTANCES, platform.arena_allocator);
   platform.instance_buffer = sdl3.CreateGPUBuffer(platform.gpu, {usage = {.VERTEX}, size = size_of(Instance_Data) * MAX_INSTANCES});
 
+  player: Entity;
+
   cam: Camera;
-  cam.pos.y = 10;
-  cam.dir = {0, 0, -10};
+  cam.pos = {0.5, 8,  8};
+  cam.dir = {0, 0, -8};
 
   proj := linalg.matrix4_perspective_f32(math.PI/4.0, f32(WINDOW_WIDTH) / WINDOW_HEIGHT, 0.1, 100);
 
@@ -365,14 +381,14 @@ main :: proc() {
     dt := f32(time.duration_seconds(elapsed));
     last = now;
 
+    // NOTE: Test map
     test_time_counter += dt;
-
     scale := linalg.matrix4_scale_f32({1, 1, 0});
     rotate := linalg.matrix4_rotate_f32(-math.PI/2.0, {1, 0, 0});
     TEST_MAP_DIM :: 10;
     for y in 0..<TEST_MAP_DIM {
       for x in 0..<TEST_MAP_DIM {
-        test_pos := Vec3{f32(x), 0.2 * math.sin_f32(10 * test_time_counter + f32(x + y)), -f32(y)};
+        test_pos := Vec3{f32(x), 0 * math.sin_f32(10 * test_time_counter + f32(x + y)), -f32(y)};
         translate := linalg.matrix4_translate_f32(test_pos);
         append(&instances, {
           world = linalg.transpose(translate * rotate * scale),
@@ -380,8 +396,6 @@ main :: proc() {
         });
       }
     }
-    #no_bounds_check full_instance_view := instances[:cap(instances)];
-    upload_to_buffer(platform.gpu, full_instance_view, platform.instance_buffer);
 
     dir: Vec3;
     if move_forward do dir.z -= 1;
@@ -391,15 +405,26 @@ main :: proc() {
     if move_up      do dir.y += 1;
     if move_down    do dir.y -= 1;
     if linalg.length(dir) > 1 do dir = linalg.normalize(dir);
+    move_amt := dir * CAM_MOVE_SPEED * dt;
 
-    cam.pos += dir * CAM_MOVE_SPEED * dt;
+    player.pos.xz += move_amt.xz;
+
+    cam.pos += move_amt;
     cam.dir.y = -cam.pos.y;
-
     target := cam.pos + cam.dir;
     view := linalg.matrix4_look_at_f32(cam.pos, target, {0, 1, 0});
     view_proj := proj * view;
 
+    // NOTE: Test player
+    scale = linalg.matrix4_scale_f32({1, 1.75, 0});
+    translate := linalg.matrix4_translate_f32(player.pos);
+    append(&instances, {
+      world = linalg.transpose(translate * scale),
+      coords = atlas["knight_m_idle_anim"].frames[0],
+    });
 
+    #no_bounds_check full_instance_view := instances[:cap(instances)];
+    upload_to_buffer(platform.gpu, full_instance_view, platform.instance_buffer);
     render_commands, render_pass := render_block(platform, {1,1,1,1});
 
     sdl3.PushGPUVertexUniformData(render_commands, 0, &view_proj, size_of(Mat4));
